@@ -76,7 +76,7 @@ fn main() {
         }
     };
     let first = loop {
-        match capture.grab() {
+        match capture.grab(opts.downscale) {
             Ok(frame) => break frame,
             Err(error) => {
                 eprintln!("usbcast: waiting for an active display: {error}");
@@ -84,10 +84,8 @@ fn main() {
             }
         }
     };
-    let (width, height) = (first.width, first.height);
-    let even = |n: u32| (n / 2 * 2).max(2);
-    let out_width = even(width / opts.downscale);
-    let out_height = even(height / opts.downscale);
+    let (out_width, out_height) = (first.width, first.height);
+    let (width, height) = (first.width * opts.downscale, first.height * opts.downscale);
     let mjpeg = opts.codec.eq_ignore_ascii_case("mjpeg");
     let codec_id = if mjpeg { CODEC_MJPEG } else { CODEC_H264 };
 
@@ -141,7 +139,7 @@ fn main() {
             let frame_started = Instant::now();
             let grab = match frame.take() {
                 Some(grab) => grab,
-                None => match capture.grab() {
+                None => match capture.grab(opts.downscale) {
                     Ok(grab) => grab,
                     Err(error) => {
                         eprintln!("usbcast: capture: {error}; retrying");
@@ -154,8 +152,8 @@ fn main() {
                 &grab.bgra,
                 grab.width,
                 grab.height,
-                out_width,
-                out_height,
+                grab.width,
+                grab.height,
                 opts.jpeg_quality,
             ) {
                 let chunk = VideoChunk {
@@ -190,8 +188,8 @@ fn main() {
                 enc = None;
                 match H264Encoder::spawn(
                     kind,
-                    width,
-                    height,
+                    out_width,
+                    out_height,
                     out_width,
                     out_height,
                     opts.fps,
@@ -220,7 +218,7 @@ fn main() {
             let grab_started = Instant::now();
             let grab = match frame.take() {
                 Some(grab) => grab,
-                None => match capture.grab() {
+                None => match capture.grab(opts.downscale) {
                     Ok(grab) => grab,
                     Err(error) => {
                         eprintln!("usbcast: capture: {error}; retrying");
@@ -231,16 +229,9 @@ fn main() {
             };
             let grab_time = grab_started.elapsed();
             let encode_started = Instant::now();
-            let scaled;
-            let frame_data: &[u8] = if opts.downscale > 1 {
-                scaled = encoder::downscale_bgra(&grab.bgra, grab.width, grab.height, opts.downscale);
-                &scaled
-            } else {
-                &grab.bgra
-            };
             let failed = match enc.as_mut() {
                 Some(current) => {
-                    if let Err(error) = current.write_frame(frame_data) {
+                    if let Err(error) = current.write_frame(&grab.bgra) {
                         eprintln!("usbcast: writing to encoder: {error}");
                         true
                     } else if let Some(status) = current.wait()

@@ -1,10 +1,14 @@
-//! Screen capture of the Denial Wayland output through wlr-screencopy.
+//! Screen capture of the Denial Wayland output through wlr-screencopy, with
+//! several frames pipelined in flight so a compositor tick can complete more
+//! than one capture.
 
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 
 use wayland_client::{
-    Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
+    Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle, WEnum, backend::ObjectId,
+    delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
         wl_buffer::WlBuffer,
@@ -19,6 +23,8 @@ use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
 };
 
+const PIPELINE: usize = 8;
+
 struct BufferInfo {
     format: WlShmFormat,
     width: u32,
@@ -28,20 +34,20 @@ struct BufferInfo {
 
 #[derive(Default)]
 struct Events {
-    info: Option<BufferInfo>,
-    ready: bool,
-    failed: bool,
+    infos: HashMap<ObjectId, BufferInfo>,
+    done: HashMap<ObjectId, bool>,
 }
 
 impl Dispatch<ZwlrScreencopyFrameV1, ()> for Events {
     fn event(
         state: &mut Self,
-        _proxy: &ZwlrScreencopyFrameV1,
+        proxy: &ZwlrScreencopyFrameV1,
         event: FrameEvent,
         _data: &(),
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
+        let id = proxy.id();
         match event {
             FrameEvent::Buffer {
                 format,
@@ -50,16 +56,23 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for Events {
                 stride,
             } => {
                 if let WEnum::Value(format) = format {
-                    state.info = Some(BufferInfo {
-                        format,
-                        width,
-                        height,
-                        stride,
-                    });
+                    state.infos.insert(
+                        id,
+                        BufferInfo {
+                            format,
+                            width,
+                            height,
+                            stride,
+                        },
+                    );
                 }
             }
-            FrameEvent::Ready { .. } => state.ready = true,
-            FrameEvent::Failed => state.failed = true,
+            FrameEvent::Ready { .. } => {
+                state.done.insert(id, true);
+            }
+            FrameEvent::Failed => {
+                state.done.insert(id, false);
+            }
             _ => {}
         }
     }
@@ -87,6 +100,36 @@ fn way(error: DispatchError) -> io::Error {
     io::Error::other(format!("wayland: {error}"))
 }
 
+pub struct Grabbed {
+    pub width: u32,
+    pub height: u32,
+    /// Rows of BGRA, stride == width * 4.
+    pub bgra: Vec<u8>,
+}
+
+struct InFlight {
+    frame: ZwlrScreencopyFrameV1,
+    buffer: WlBuffer,
+    pool: WlShmPool,
+    pool_fd: OwnedFd,
+    ptr: *mut libc::c_void,
+    size: usize,
+    width: u32,
+    height: u32,
+    stride: u32,
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.buffer.destroy();
+        self.pool.destroy();
+        self.frame.destroy();
+        if !self.ptr.is_null() {
+            unsafe { libc::munmap(self.ptr, self.size) };
+        }
+    }
+}
+
 pub struct Capture {
     _conn: Connection,
     events: Events,
@@ -95,13 +138,8 @@ pub struct Capture {
     manager: ZwlrScreencopyManagerV1,
     output: WlOutput,
     shm: WlShm,
-}
-
-pub struct Grabbed {
-    pub width: u32,
-    pub height: u32,
-    /// Rows of BGRA, stride == width * 4.
-    pub bgra: Vec<u8>,
+    inflight: Vec<InFlight>,
+    ready: VecDeque<Grabbed>,
 }
 
 impl Capture {
@@ -128,22 +166,24 @@ impl Capture {
             manager,
             output,
             shm,
+            inflight: Vec::new(),
+            ready: VecDeque::new(),
         })
     }
 
-    pub fn grab(&mut self) -> io::Result<Grabbed> {
-        let debug = std::env::var_os("USBCAST_CAP_DEBUG").is_some();
-        let t0 = std::time::Instant::now();
-        self.events = Events::default();
+    fn start_one(&mut self) -> io::Result<()> {
         let frame = self.manager.capture_output(0, &self.output, &self.qh, ());
-        while self.events.info.is_none() && !self.events.failed {
+        let id = frame.id();
+        while !self.events.infos.contains_key(&id) && !self.events.done.contains_key(&id) {
             self.queue.roundtrip(&mut self.events).map_err(way)?;
         }
-        if self.events.failed {
+        if self.events.done.get(&id) == Some(&false) || self.events.done.contains_key(&id) {
+            self.events.infos.remove(&id);
+            self.events.done.remove(&id);
             frame.destroy();
             return Err(io::Error::other("screencopy failed"));
         }
-        let info = self.events.info.take().unwrap();
+        let info = self.events.infos.remove(&id).unwrap();
         if info.width == 0 || info.height == 0 || info.stride < info.width * 4 {
             frame.destroy();
             return Err(io::Error::other("unsupported screencopy buffer"));
@@ -189,54 +229,76 @@ impl Capture {
             &self.qh,
             (),
         );
-        let t1 = std::time::Instant::now();
         frame.copy(&buffer);
-        self.events.ready = false;
-        self.events.failed = false;
-        while !self.events.ready && !self.events.failed {
-            self.queue.roundtrip(&mut self.events).map_err(way)?;
-        }
-        let t2 = std::time::Instant::now();
-        let failed = self.events.failed;
-        let bgra = if failed {
-            Vec::new()
-        } else {
-            unsafe { std::slice::from_raw_parts(ptr as *const u8, size).to_vec() }
-        };
-        buffer.destroy();
-        pool.destroy();
-        frame.destroy();
-        drop(pool_fd);
-        unsafe { libc::munmap(ptr, size) };
-        if debug {
-            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if n < 8 {
-                eprintln!("cap: alloc+first {:.1} ms, ready {:.1} ms, copy+free {:.1} ms", (t1-t0).as_secs_f32()*1000.0, (t2-t1).as_secs_f32()*1000.0, t2.elapsed().as_secs_f32()*1000.0);
-            }
-        }
-        if failed {
-            return Err(io::Error::other("screencopy buffer failed"));
-        }
-        // Drop any row padding so callers always see tightly packed BGRA.
-        let row = info.width as usize * 4;
-        let bgra = if info.stride as usize == row {
-            bgra
-        } else {
-            let (width, height) = (info.width as usize, info.height as usize);
-            let mut tight = Vec::with_capacity(width * height * 4);
-            for y in 0..height {
-                let start = y * info.stride as usize;
-                if start + row <= bgra.len() {
-                    tight.extend_from_slice(&bgra[start..start + row]);
-                }
-            }
-            tight
-        };
-        Ok(Grabbed {
+        self.inflight.push(InFlight {
+            frame,
+            buffer,
+            pool,
+            pool_fd,
+            ptr,
+            size,
             width: info.width,
             height: info.height,
-            bgra,
-        })
+            stride: info.stride,
+        });
+        Ok(())
+    }
+
+    /// Takes the oldest completed frame downscaled by `div` (BGRA, nearest
+    /// sampling), refilling the pipeline before it returns so captures
+    /// overlap whenever the compositor allows it.
+    pub fn grab(&mut self, div: u32) -> io::Result<Grabbed> {
+        while self.inflight.len() < PIPELINE {
+            self.start_one()?;
+        }
+        loop {
+            self.queue.roundtrip(&mut self.events).map_err(way)?;
+            let mut index = 0;
+            while index < self.inflight.len() {
+                let id = self.inflight[index].frame.id();
+                if let Some(ok) = self.events.done.remove(&id) {
+                    self.events.infos.remove(&id);
+                    let item = self.inflight.remove(index);
+                    if !ok {
+                        drop(item);
+                        continue;
+                    }
+                    let (width, height, stride) = (item.width, item.height, item.stride);
+                    let d = div.max(1) as usize;
+                    let (ow, oh) = ((width as usize / d) as u32, (height as usize / d) as u32);
+                    let src = unsafe {
+                        std::slice::from_raw_parts(item.ptr as *const u8, item.size)
+                    };
+                    let mut bgra = vec![0u8; ow as usize * oh as usize * 4];
+                    if d == 1 && stride as usize == width as usize * 4 {
+                        let n = bgra.len();
+                        bgra.copy_from_slice(&src[..n]);
+                    } else {
+                        for y in 0..oh as usize {
+                            let sy = y * d;
+                            let src_row = &src[sy * stride as usize..];
+                            let dst_row = &mut bgra[y * ow as usize * 4..(y + 1) * ow as usize * 4];
+                            for x in 0..ow as usize {
+                                let sx = x * d * 4;
+                                dst_row[x * 4..x * 4 + 4]
+                                    .copy_from_slice(&src_row[sx..sx + 4]);
+                            }
+                        }
+                    }
+                    drop(item);
+                    self.ready.push_back(Grabbed { width: ow, height: oh, bgra });
+                } else {
+                    index += 1;
+                }
+            }
+            if let Some(frame) = self.ready.pop_front() {
+                while self.inflight.len() < PIPELINE {
+                    if self.start_one().is_err() {
+                        break;
+                    }
+                }
+                return Ok(frame);
+            }
+        }
     }
 }

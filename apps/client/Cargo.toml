@@ -1,0 +1,15 @@
+[package]
+name = "denial-cast-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+denial-cast-protocol = { path = "../../crates/protocol" }
+denial-look = { path = "../../vendor/denial-look" }
+denial-look-gpui = { path = "../../vendor/denial-look-gpui" }
+gpui = { path = "../../../../../gpui/crates/gpui" }
+gpui_platform = { path = "../../../../../gpui/crates/gpui_platform", features = ["wayland"] }
+async-channel = "2.5"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

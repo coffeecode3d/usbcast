@@ -1,12 +1,12 @@
 [package]
-name = "denial-cast-client"
+name = "usbcast-client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-denial-cast-protocol = { path = "../../crates/protocol" }
+usbcast-protocol = { path = "../../crates/protocol" }
 denial-look = { path = "../../vendor/denial-look" }
 denial-look-gpui = { path = "../../vendor/denial-look-gpui" }
 gpui = { path = "../../../../../gpui/crates/gpui" }

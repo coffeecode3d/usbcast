@@ -1,4 +1,4 @@
-//! Denial Cast client: receives the phone's screen over the USB ECM link and
+//! usbcast client: receives the phone's screen over the USB ECM link and
 //! draws it in a GPUI window dressed with Denial's own look.
 
 use std::collections::VecDeque;
@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use denial_cast_protocol::*;
+use usbcast_protocol::*;
 use denial_look::Look;
 use denial_look_gpui::{backing, island, say, solid};
 use gpui::{
@@ -239,9 +239,9 @@ impl Client {
             solid(self.look.palette.error)
         };
         let title = if self.connected {
-            format!("Denial Cast  ·  {:.0} fps", self.fps)
+            format!("usbcast  ·  {:.0} fps", self.fps)
         } else {
-            format!("Denial Cast  ·  {}", self.status)
+            format!("usbcast  ·  {}", self.status)
         };
         island(&self.look)
             .flex()
@@ -587,10 +587,10 @@ fn main() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_background: WindowBackgroundAppearance::Transparent,
                     titlebar: Some(gpui::TitlebarOptions {
-                        title: Some("Denial Cast".into()),
+                        title: Some("usbcast".into()),
                         ..Default::default()
                     }),
-                    app_id: Some("org.denialwm.DenialCast".into()),
+                    app_id: Some("io.github.coffeecode3d.Usbcast".into()),
                     ..Default::default()
                 },
                 move |window, cx| {

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Instant;
 
-use denial_cast_protocol::*;
+use usbcast_protocol::*;
 use image::ExtendedColorType;
 use image::codecs::jpeg::JpegEncoder;
 
@@ -126,7 +126,7 @@ impl H264Encoder {
             }
         }
         eprintln!(
-            "denial-cast: encoding {}x{}@{fps} with {} ({bitrate})",
+            "usbcast: encoding {}x{}@{fps} with {} ({bitrate})",
             out_width,
             out_height,
             kind.ffmpeg_name()

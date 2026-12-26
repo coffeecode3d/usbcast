@@ -148,7 +148,7 @@ impl Capture {
         }
         let size = info.stride as usize * info.height as usize;
         let fd = unsafe {
-            libc::memfd_create(b"denial-cast\0".as_ptr() as *const libc::c_char, 0)
+            libc::memfd_create(b"usbcast\0".as_ptr() as *const libc::c_char, 0)
         };
         if fd < 0 {
             frame.destroy();

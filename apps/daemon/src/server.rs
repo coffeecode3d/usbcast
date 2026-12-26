@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use denial_cast_protocol::*;
+use usbcast_protocol::*;
 
 use crate::input::Injector;
 
@@ -105,7 +105,7 @@ fn handle_client(stream: TcpStream, hub: Hub, injector: Arc<Mutex<Injector>>) {
 
 pub fn serve(addr: &str, hub: Hub, injector: Arc<Mutex<Injector>>) -> io::Result<()> {
     let listener = TcpListener::bind(addr)?;
-    eprintln!("denial-cast: listening on {addr}");
+    eprintln!("usbcast: listening on {addr}");
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let hub = hub.clone();

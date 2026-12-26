@@ -1,4 +1,4 @@
-// Minimal uinput devices for the phone side of Denial Cast: one absolute
+// Minimal uinput devices for the phone side of usbcast: one absolute
 // multitouch screen and one keyboard, created once and fed from the PC.
 #include <linux/input.h>
 #include <sys/ioctl.h>
@@ -44,7 +44,7 @@ int dc_touch_open(int max_x, int max_y) {
     abs.code = ABS_MT_TRACKING_ID; abs.absinfo.minimum = 0; abs.absinfo.maximum = 65535; abs.absinfo.resolution = 1; ioctl(fd, UI_ABS_SETUP, &abs);
     struct uinput_setup setup;
     memset(&setup, 0, sizeof(setup));
-    strcpy(setup.name, "Denial Cast Touch");
+    strcpy(setup.name, "usbcast Touch");
     setup.id.bustype = BUS_VIRTUAL; setup.id.vendor = 0x1234; setup.id.product = 0x567d; setup.id.version = 1;
     if (ioctl(fd, UI_DEV_SETUP, &setup) < 0) perror("setup touch");
     if (ioctl(fd, UI_DEV_CREATE) < 0) { perror("create touch"); close(fd); return -1; }
@@ -103,7 +103,7 @@ int dc_keyboard_open(void) {
     for (int c = KEY_Z; c <= KEY_M; c++) ioctl(fd, UI_SET_KEYBIT, c);
     struct uinput_setup setup;
     memset(&setup, 0, sizeof(setup));
-    strcpy(setup.name, "Denial Cast Keyboard");
+    strcpy(setup.name, "usbcast Keyboard");
     setup.id.bustype = BUS_VIRTUAL; setup.id.vendor = 0x1234; setup.id.product = 0x567e; setup.id.version = 1;
     if (ioctl(fd, UI_DEV_SETUP, &setup) < 0) perror("setup key");
     if (ioctl(fd, UI_DEV_CREATE) < 0) { perror("create key"); close(fd); return -1; }

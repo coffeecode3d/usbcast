@@ -1,12 +1,16 @@
-# Denial Cast
+# usbcast
 
-A scrcpy-style screen stream for **Denial** on phones and Linux computers:
-the phone captures its Wayland output, encodes it, and sends it down the USB
-data link to a GPUI client dressed in Denial's own theme. No Android, no adb
-and no DisplayPort Alt Mode required.
+A scrcpy-style screen stream for Linux phones (including Denial) and Linux
+computers: the phone captures its Wayland output, encodes it, and sends it down
+the USB data link to a GPUI client styled to match Denial's look through the
+shared `denial-look` widgets. No Android, no adb and no DisplayPort Alt Mode
+required.
+
+> usbcast is an independent project and is not affiliated with or endorsed by
+> the Denial project.
 
 ```
-phone: denial-cast-daemon                     computer: denial-cast-client (GPUI)
+phone: usbcast-daemon                     computer: usbcast-client (GPUI)
   wlr-screencopy ──► ffmpeg/libx264             USB ECM link (10.77.71.2:27183)
   or s5p-mfc (h264_v4l2m2m) ──► H.264 chunks ──► ffmpeg decode ──► GPUI image
         ▲                                     │
@@ -30,9 +34,9 @@ Build on the phone (or cross-compile for aarch64) with the sibling GPUI checkout
 for the client and only Rust + ffmpeg for the daemon:
 
 ```sh
-cargo build --release -p denial-cast-daemon
+cargo build --release -p usbcast-daemon
 XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-1 \
-  ./target/release/denial-cast-daemon \
+  ./target/release/usbcast-daemon \
     --addr 0.0.0.0:27183 --fps 30 --bitrate 8M --downscale 2 --encoder auto
 ```
 
@@ -70,8 +74,8 @@ On the computer (needs ffmpeg on `PATH` for H.264 decoding, and the sibling
 `gpui` checkout plus `denial-look`/`denial-look-gpui` in `vendor/`):
 
 ```sh
-cargo build --release -p denial-cast-client
-./target/release/denial-cast-client 10.77.71.2:27183
+cargo build --release -p usbcast-client
+./target/release/usbcast-client 10.77.71.2:27183
 ```
 
 - The window is a Denial-look island/frost surface (`Look::load()` theme from
@@ -105,13 +109,13 @@ Current hardware/kernel notes for the Pixel 7 Pro:
 
 On the Pixel 7 Pro (Denial session, screen awake):
 
-- `denial-cast-daemon` captures the 1440×3120 output via wlr-screencopy.
+- `usbcast-daemon` captures the 1440×3120 output via wlr-screencopy.
 - H.264 via libx264 at 720×1560: ffprobe decodes the stream cleanly; a late
   client receives a cached GOP (from the last SPS) so it starts without waiting
   for the next keyframe.
 - MJPEG at 480×1040: first chunk is a valid baseline JPEG.
 - Input injection opens the uinput touchscreen and keyboard as root.
-- `cargo check -p denial-cast-client` passes against GPUI main and
+- `cargo check -p usbcast-client` passes against GPUI main and
   denial-look/denial-look-gpui.
 
 ## Still to do

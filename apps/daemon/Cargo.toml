@@ -1,12 +1,12 @@
 [package]
-name = "denial-cast-daemon"
+name = "usbcast-daemon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-denial-cast-protocol = { path = "../../crates/protocol" }
+usbcast-protocol = { path = "../../crates/protocol" }
 wayland-client = "0.31.11"
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 libc = "0.2"

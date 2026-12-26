@@ -1,4 +1,4 @@
-//! The wire protocol between the Denial Cast daemon on the phone and the
+//! The wire protocol between the usbcast daemon on the phone and the
 //! GPUI client on the computer: one full-duplex TCP connection over the USB
 //! ECM link.
 //!
@@ -7,7 +7,7 @@
 
 use std::io::{self, Read, Write};
 
-pub const MAGIC: u32 = 0x4443_4153; // "DCAS" in little endian
+pub const MAGIC: u32 = 0x4342_5355; // "USBC" in little endian
 pub const VERSION: u8 = 1;
 
 pub const TAG_HELLO: u8 = 1;
@@ -63,7 +63,7 @@ fn read_header(r: &mut impl Read) -> io::Result<u8> {
     let mut h = [0u8; 8];
     r.read_exact(&mut h)?;
     if u32::from_le_bytes(h[0..4].try_into().unwrap()) != MAGIC {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "not a denial-cast stream"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "not a usbcast stream"));
     }
     if h[4] != VERSION {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "unsupported protocol version"));

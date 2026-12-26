@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use denial_cast_protocol::*;
+use usbcast_protocol::*;
 
 use capture::Capture;
 use encoder::H264Encoder;
@@ -54,13 +54,13 @@ fn parse_args() -> Options {
             "--jpeg-quality" => o.jpeg_quality = value().parse().unwrap_or(80),
             "--help" | "-h" => {
                 println!(
-                    "denial-cast-daemon [--addr ADDR] [--fps N] [--bitrate 8M] \
+                    "usbcast-daemon [--addr ADDR] [--fps N] [--bitrate 8M] \
                      [--encoder auto|x264|mfc] [--codec h264|mjpeg] \
                      [--downscale N] [--jpeg-quality N]"
                 );
                 std::process::exit(0);
             }
-            other => eprintln!("denial-cast: ignoring unknown option {other}"),
+            other => eprintln!("usbcast: ignoring unknown option {other}"),
         }
     }
     o
@@ -71,14 +71,14 @@ fn main() {
     let mut capture = match Capture::connect() {
         Ok(capture) => capture,
         Err(error) => {
-            eprintln!("denial-cast: Wayland capture: {error}");
+            eprintln!("usbcast: Wayland capture: {error}");
             std::process::exit(1);
         }
     };
     let first = match capture.grab() {
         Ok(frame) => frame,
         Err(error) => {
-            eprintln!("denial-cast: first frame: {error}");
+            eprintln!("usbcast: first frame: {error}");
             std::process::exit(1);
         }
     };
@@ -103,7 +103,7 @@ fn main() {
         let addr = opts.addr.clone();
         thread::spawn(move || {
             if let Err(error) = server::serve(&addr, (*hub).clone(), injector) {
-                eprintln!("denial-cast: server: {error}");
+                eprintln!("usbcast: server: {error}");
             }
         });
     }
@@ -115,7 +115,7 @@ fn main() {
 
     if mjpeg {
         eprintln!(
-            "denial-cast: capturing {width}x{height} -> MJPEG {out_width}x{out_height}@{}",
+            "usbcast: capturing {width}x{height} -> MJPEG {out_width}x{out_height}@{}",
             opts.fps
         );
         loop {
@@ -124,7 +124,7 @@ fn main() {
                 thread::sleep(rest);
             }
             let Some(grab) = frame.take().or_else(|| capture.grab().ok()) else {
-                eprintln!("denial-cast: capture failed");
+                eprintln!("usbcast: capture failed");
                 break;
             };
             if let Some(jpeg) = encoder::encode_mjpeg(
@@ -162,7 +162,7 @@ fn main() {
         ) {
             Ok(enc) => enc,
             Err(error) => {
-                eprintln!("denial-cast: ffmpeg encoder: {error}");
+                eprintln!("usbcast: ffmpeg encoder: {error}");
                 std::process::exit(1);
             }
         };
@@ -174,20 +174,20 @@ fn main() {
             let Some(grab) = frame.take().or_else(|| match capture.grab() {
                 Ok(g) => Some(g),
                 Err(error) => {
-                    eprintln!("denial-cast: capture: {error}");
+                    eprintln!("usbcast: capture: {error}");
                     None
                 }
             }) else {
                 break;
             };
             if let Err(error) = enc.write_frame(&grab.bgra) {
-                eprintln!("denial-cast: writing to encoder: {error}");
+                eprintln!("usbcast: writing to encoder: {error}");
                 break;
             }
             if let Some(status) = enc.wait()
                 && !status.success()
             {
-                eprintln!("denial-cast: encoder ({}) exited with {status}", kind.ffmpeg_name());
+                eprintln!("usbcast: encoder ({}) exited with {status}", kind.ffmpeg_name());
                 break;
             }
             seq = seq.wrapping_add(1);

@@ -1,6 +1,6 @@
 use std::ffi::c_int;
 
-use denial_cast_protocol::*;
+use usbcast_protocol::*;
 
 unsafe extern "C" {
     fn dc_touch_open(max_x: c_int, max_y: c_int) -> c_int;
@@ -21,7 +21,7 @@ impl Injector {
         let touch = unsafe { dc_touch_open(width as i32 - 1, height as i32 - 1) };
         let keyboard = unsafe { dc_keyboard_open() };
         if touch < 0 {
-            eprintln!("denial-cast: /dev/uinput is not writable; input injection is off");
+            eprintln!("usbcast: /dev/uinput is not writable; input injection is off");
         }
         Self {
             touch,

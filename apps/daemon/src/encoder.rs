@@ -80,18 +80,12 @@ impl H264Encoder {
             "-pix_fmt".into(),
             "bgra".into(),
             "-s".into(),
-            format!("{width}x{height}"),
+            format!("{out_width}x{out_height}"),
             "-r".into(),
             fps.to_string(),
             "-i".into(),
             "pipe:0".into(),
         ];
-        if (out_width, out_height) != (width, height) {
-            args.push("-vf".into());
-            args.push(format!(
-                "scale={out_width}:{out_height}:flags=fast_bilinear"
-            ));
-        }
         let gop = fps.max(1).to_string();
         match kind {
             EncoderKind::X264 => {
@@ -177,6 +171,26 @@ impl H264Encoder {
     }
 }
 
+/// Nearest-neighbour downscale of a tightly packed BGRA frame.
+pub fn downscale_bgra(src: &[u8], width: u32, height: u32, div: u32) -> Vec<u8> {
+    let (w, h, d) = (width as usize, height as usize, div.max(1) as usize);
+    if d == 1 || src.len() < w * h * 4 {
+        return src.to_vec();
+    }
+    let (ow, oh) = (w / d, h / d);
+    let mut out = vec![0u8; ow * oh * 4];
+    for y in 0..oh {
+        let sy = y * d;
+        let src_row = &src[sy * w * 4..(sy + 1) * w * 4];
+        let dst_row = &mut out[y * ow * 4..(y + 1) * ow * 4];
+        for x in 0..ow {
+            let sx = x * d * 4;
+            dst_row[x * 4..x * 4 + 4].copy_from_slice(&src_row[sx..sx + 4]);
+        }
+    }
+    out
+}
+
 /// MJPEG path: downscale with nearest sampling, convert BGRA to RGB and
 /// encode a JPEG with the image crate.
 pub fn encode_mjpeg(
@@ -210,4 +224,11 @@ pub fn encode_mjpeg(
         .encode(&rgb, out_width, out_height, ExtendedColorType::Rgb8)
         .ok()?;
     Some(jpeg)
+}
+
+impl Drop for H264Encoder {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }

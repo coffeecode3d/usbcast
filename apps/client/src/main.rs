@@ -115,6 +115,11 @@ impl Client {
                     }
                     cx.notify();
                 });
+                // Let GPUI paint and process input between frames instead of
+                // staying inside this task while the decoder is busy.
+                cx.background_executor()
+                    .timer(Duration::from_millis(2))
+                    .await;
             }
         })
         .detach();
@@ -457,6 +462,13 @@ fn session(
 struct Decoder {
     _child: Child,
     stdin: ChildStdin,
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        let _ = self._child.kill();
+        let _ = self._child.wait();
+    }
 }
 
 impl Decoder {

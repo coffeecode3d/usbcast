@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -11,17 +13,21 @@ use crate::input::Injector;
 
 #[derive(Clone)]
 pub struct Hub {
-    clients: Arc<Mutex<Vec<Sender<Vec<u8>>>>>,
+    clients: Arc<Mutex<HashMap<u64, Sender<Vec<u8>>>>>,
+    next: Arc<AtomicU64>,
     hello: Arc<Mutex<Option<Vec<u8>>>>,
-    history: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// Bumped whenever a client joins, so the capture loop restarts its
+    /// encoder and gives everyone a fresh SPS/PPS/IDR.
+    epoch: Arc<AtomicU64>,
 }
 
 impl Hub {
     pub fn new() -> Self {
         Self {
-            clients: Arc::new(Mutex::new(Vec::new())),
+            clients: Arc::new(Mutex::new(HashMap::new())),
+            next: Arc::new(AtomicU64::new(1)),
             hello: Arc::new(Mutex::new(None)),
-            history: Arc::new(Mutex::new(Vec::new())),
+            epoch: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -31,20 +37,28 @@ impl Hub {
         *self.hello.lock().unwrap() = Some(bytes);
     }
 
+    pub fn register(&self, tx: Sender<Vec<u8>>) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.clients.lock().unwrap().insert(id, tx);
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        id
+    }
+
+    pub fn unregister(&self, id: u64) {
+        self.clients.lock().unwrap().remove(&id);
+    }
+
+    pub fn has_clients(&self) -> bool {
+        !self.clients.lock().unwrap().is_empty()
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
     pub fn broadcast(&self, packet: Vec<u8>) {
         let mut clients = self.clients.lock().unwrap();
-        let mut history = self.history.lock().unwrap();
-        let key = packet.windows(5).any(|w| w == [0, 0, 0, 1, 0x67])
-            || packet.windows(4).any(|w| w == [0, 0, 1, 0x67]);
-        if key {
-            history.clear();
-        }
-        history.push(packet.clone());
-        if history.len() > 240 {
-            history.remove(0);
-        }
-        drop(history);
-        clients.retain(|client| client.send(packet.clone()).is_ok());
+        clients.retain(|_, client| client.send(packet.clone()).is_ok());
     }
 }
 
@@ -52,12 +66,8 @@ impl Hub {
 /// server's packets from the hub, and injects its input events.
 fn handle_client(stream: TcpStream, hub: Hub, injector: Arc<Mutex<Injector>>) {
     let _ = stream.set_nodelay(true);
-    let Ok(mut writer) = stream.try_clone() else {
-        return;
-    };
-    let Ok(mut reader) = stream.try_clone() else {
-        return;
-    };
+    let Ok(mut writer) = stream.try_clone() else { return };
+    let Ok(mut reader) = stream.try_clone() else { return };
     let hello = {
         let start = Instant::now();
         loop {
@@ -70,24 +80,13 @@ fn handle_client(stream: TcpStream, hub: Hub, injector: Arc<Mutex<Injector>>) {
             thread::sleep(Duration::from_millis(10));
         }
     };
-    let Some(hello) = hello else {
-        return;
-    };
+    let Some(hello) = hello else { return };
     if writer.write_all(&hello).is_err() {
         return;
     }
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
-    let backlog = {
-        let mut clients = hub.clients.lock().unwrap();
-        clients.push(tx);
-        hub.history.lock().unwrap().clone()
-    };
+    let id = hub.register(tx);
     thread::spawn(move || {
-        for packet in backlog {
-            if writer.write_all(&packet).is_err() {
-                return;
-            }
-        }
         while let Ok(packet) = rx.recv() {
             if writer.write_all(&packet).is_err() {
                 break;
@@ -101,6 +100,7 @@ fn handle_client(stream: TcpStream, hub: Hub, injector: Arc<Mutex<Injector>>) {
             Err(_) => break,
         }
     }
+    hub.unregister(id);
 }
 
 pub fn serve(addr: &str, hub: Hub, injector: Arc<Mutex<Injector>>) -> io::Result<()> {

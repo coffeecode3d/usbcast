@@ -114,6 +114,12 @@ fn main() {
     let started = Instant::now();
     let mut seq = 0u32;
     let mut frame = Some(first);
+    let mut last_encoded: Option<Instant> = None;
+    let debug = std::env::var_os("USBCAST_DEBUG").is_some();
+    let mut debug_grab = Duration::ZERO;
+    let mut debug_encode = Duration::ZERO;
+    let mut debug_frames = 0u32;
+    let mut debug_since = Instant::now();
 
     if mjpeg {
         eprintln!(
@@ -121,10 +127,18 @@ fn main() {
             opts.fps
         );
         loop {
-            let next = started + interval * seq;
-            if let Some(rest) = next.checked_duration_since(Instant::now()) {
-                thread::sleep(rest);
+            if !hub.has_clients() {
+                last_encoded = None;
+                thread::sleep(Duration::from_millis(50));
+                continue;
             }
+            if let Some(last) = last_encoded {
+                let next = last + interval;
+                if let Some(rest) = next.checked_duration_since(Instant::now()) {
+                    thread::sleep(rest);
+                }
+            }
+            let frame_started = Instant::now();
             let grab = match frame.take() {
                 Some(grab) => grab,
                 None => match capture.grab() {
@@ -155,31 +169,55 @@ fn main() {
                     hub.broadcast(packet);
                 }
             }
+            last_encoded = Some(frame_started);
             seq = seq.wrapping_add(1);
         }
     } else {
         let kind = encoder::choose(&opts.encoder);
-        let mut enc = match H264Encoder::spawn(
-            kind,
-            width,
-            height,
-            out_width,
-            out_height,
-            opts.fps,
-            &opts.bitrate,
-            hub.clone(),
-        ) {
-            Ok(enc) => enc,
-            Err(error) => {
-                eprintln!("usbcast: ffmpeg encoder: {error}");
-                std::process::exit(1);
-            }
-        };
+        let mut enc: Option<H264Encoder> = None;
+        let mut enc_epoch = 0u64;
         loop {
-            let next = started + interval * seq;
-            if let Some(rest) = next.checked_duration_since(Instant::now()) {
-                thread::sleep(rest);
+            if !hub.has_clients() {
+                enc = None;
+                last_encoded = None;
+                thread::sleep(Duration::from_millis(50));
+                continue;
             }
+            let epoch = hub.epoch();
+            if enc.is_none() || enc_epoch != epoch {
+                // MFC emits SPS/PPS/IDR at the start of each encoder process,
+                // so restarting on a new client gives everyone a fresh keyframe.
+                enc = None;
+                match H264Encoder::spawn(
+                    kind,
+                    width,
+                    height,
+                    out_width,
+                    out_height,
+                    opts.fps,
+                    &opts.bitrate,
+                    hub.clone(),
+                ) {
+                    Ok(started_encoder) => {
+                        enc = Some(started_encoder);
+                        enc_epoch = epoch;
+                        last_encoded = None;
+                    }
+                    Err(error) => {
+                        eprintln!("usbcast: ffmpeg encoder: {error}");
+                        thread::sleep(Duration::from_millis(500));
+                        continue;
+                    }
+                }
+            }
+            if let Some(last) = last_encoded {
+                let next = last + interval;
+                if let Some(rest) = next.checked_duration_since(Instant::now()) {
+                    thread::sleep(rest);
+                }
+            }
+            let frame_started = Instant::now();
+            let grab_started = Instant::now();
             let grab = match frame.take() {
                 Some(grab) => grab,
                 None => match capture.grab() {
@@ -191,18 +229,57 @@ fn main() {
                     }
                 },
             };
-            if let Err(error) = enc.write_frame(&grab.bgra) {
-                eprintln!("usbcast: writing to encoder: {error}");
-                break;
+            let grab_time = grab_started.elapsed();
+            let encode_started = Instant::now();
+            let scaled;
+            let frame_data: &[u8] = if opts.downscale > 1 {
+                scaled = encoder::downscale_bgra(&grab.bgra, grab.width, grab.height, opts.downscale);
+                &scaled
+            } else {
+                &grab.bgra
+            };
+            let failed = match enc.as_mut() {
+                Some(current) => {
+                    if let Err(error) = current.write_frame(frame_data) {
+                        eprintln!("usbcast: writing to encoder: {error}");
+                        true
+                    } else if let Some(status) = current.wait()
+                        && !status.success()
+                    {
+                        eprintln!("usbcast: encoder ({}) exited with {status}", kind.ffmpeg_name());
+                        true
+                    } else {
+                        false
+                    }
+                }
+                None => true,
+            };
+            if failed {
+                enc = None;
+                last_encoded = None;
+                thread::sleep(Duration::from_millis(100));
+                continue;
             }
-            if let Some(status) = enc.wait()
-                && !status.success()
-            {
-                eprintln!("usbcast: encoder ({}) exited with {status}", kind.ffmpeg_name());
-                break;
-            }
+            last_encoded = Some(frame_started);
             seq = seq.wrapping_add(1);
+            if debug {
+                debug_grab += grab_time;
+                debug_encode += encode_started.elapsed();
+                debug_frames += 1;
+                if debug_since.elapsed() >= Duration::from_secs(1) {
+                    let secs = debug_since.elapsed().as_secs_f32();
+                    eprintln!(
+                        "usbcast: {:.1} fps, grab {:.1} ms, encode {:.1} ms",
+                        debug_frames as f32 / secs,
+                        debug_grab.as_secs_f32() * 1000.0 / debug_frames as f32,
+                        debug_encode.as_secs_f32() * 1000.0 / debug_frames as f32
+                    );
+                    debug_grab = Duration::ZERO;
+                    debug_encode = Duration::ZERO;
+                    debug_frames = 0;
+                    debug_since = Instant::now();
+                }
+            }
         }
     }
-    let _ = std::io::stdout().flush();
 }

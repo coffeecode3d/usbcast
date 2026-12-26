@@ -132,6 +132,8 @@ impl Capture {
     }
 
     pub fn grab(&mut self) -> io::Result<Grabbed> {
+        let debug = std::env::var_os("USBCAST_CAP_DEBUG").is_some();
+        let t0 = std::time::Instant::now();
         self.events = Events::default();
         let frame = self.manager.capture_output(0, &self.output, &self.qh, ());
         while self.events.info.is_none() && !self.events.failed {
@@ -187,12 +189,14 @@ impl Capture {
             &self.qh,
             (),
         );
+        let t1 = std::time::Instant::now();
         frame.copy(&buffer);
         self.events.ready = false;
         self.events.failed = false;
         while !self.events.ready && !self.events.failed {
             self.queue.roundtrip(&mut self.events).map_err(way)?;
         }
+        let t2 = std::time::Instant::now();
         let failed = self.events.failed;
         let bgra = if failed {
             Vec::new()
@@ -204,6 +208,13 @@ impl Capture {
         frame.destroy();
         drop(pool_fd);
         unsafe { libc::munmap(ptr, size) };
+        if debug {
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n < 8 {
+                eprintln!("cap: alloc+first {:.1} ms, ready {:.1} ms, copy+free {:.1} ms", (t1-t0).as_secs_f32()*1000.0, (t2-t1).as_secs_f32()*1000.0, t2.elapsed().as_secs_f32()*1000.0);
+            }
+        }
         if failed {
             return Err(io::Error::other("screencopy buffer failed"));
         }

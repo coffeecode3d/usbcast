@@ -62,11 +62,9 @@ set.
 The daemon has a dedicated MFC path: when `/sys/class/video4linux/video*/name`
 contains `s5p-mfc-enc` (the kernel's `s5p-mfc` V4L2 M2M encoder device),
 `--encoder auto` selects ffmpeg's `h264_v4l2m2m` and `--encoder mfc` forces it.
-The current Pixel 7 Pro 7.3.7+ kernel only exposes the MFC **decoder**
-(`s5p-mfc-dec`), so auto currently falls back to libx264. Enabling the encoder
-requires the `cheetah-mfc-encoder-support` kernel work (V4L2 M2M encoder node
-in the device tree/driver) to be built and flashed; no daemon change is needed
-then.
+The Pixel 7 Pro kernel now exposes `s5p-mfc-enc` (`/dev/video3`), so auto picks
+MFC and hardware-encodes 720×1560 H.264 at about 30 fps; `--encoder x264`
+falls back to software if needed.
 
 ## Running the GPUI client
 
@@ -110,21 +108,27 @@ Current hardware/kernel notes for the Pixel 7 Pro:
 On the Pixel 7 Pro (Denial session, screen awake):
 
 - `usbcast-daemon` captures the 1440×3120 output via wlr-screencopy.
-- H.264 via libx264 at 720×1560: ffprobe decodes the stream cleanly; a late
-  client receives a cached GOP (from the last SPS) so it starts without waiting
-  for the next keyframe.
+- **MFC hardware H.264** (`h264_v4l2m2m`) at 720×1560: verified at 30 fps on
+  the phone; ffprobe decodes the stream cleanly; a late client receives a
+  cached GOP (from the last SPS) so it starts without waiting for the next
+  keyframe.
 - MJPEG at 480×1040: first chunk is a valid baseline JPEG.
 - Input injection opens the uinput touchscreen and keyboard as root.
-- `cargo check -p usbcast-client` passes against GPUI main and
-  denial-look/denial-look-gpui.
+- **GPUI client**: built with `cargo build --release -p usbcast-client` on the
+  CachyOS desktop (target on the external PenPen drive) and verified end to
+  end over the LAN: Denial-look window with the phone picture centred, floating
+  status pill, live H.264 MFC/MJPEG frames and fps counter. `tools/install-client.sh`
+  installs the binary, icon and desktop launcher; `tools/install-phone.sh`
+  installs the root systemd daemon service.
 
 ## Still to do
 
 - Raise the USB gadget link from full-speed to high-speed/SuperSpeed and test
-  end-to-end over `usb0` with the PC.
-- Enable the MFC V4L2 M2M encoder node in the kernel (`s5p-mfc-enc`) so
-  `--encoder auto` picks MFC instead of libx264.
+  end-to-end over `usb0` (`10.77.71.2`) with the PC.
 - Tune capture/encode (static-screen wlr-screencopy only produces frames on
-  compositor presentation edges, so idle screens run slow).
+  compositor presentation edges, so idle screens run slow) and avoid encoding
+  while no client is connected.
 - Client: settings/quality/fullscreen controls, scroll-wheel and modifier
-  mapping, clipboard, audio, file drop; package and systemd user service.
+  mapping, clipboard, audio, file drop; package and autostart.
+- Keep the phone display awake while the daemon runs; screenshot fails when
+  Denial powers the output off (the daemon now retries rather than exiting).

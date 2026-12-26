@@ -145,7 +145,9 @@ impl H264Encoder {
             let mut buf = vec![0u8; 64 * 1024];
             loop {
                 match stdout.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => break,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
                     Ok(n) => {
                         let s = seq.fetch_add(1, Ordering::Relaxed);
                         let chunk = VideoChunk {

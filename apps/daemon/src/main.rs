@@ -75,11 +75,13 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let first = match capture.grab() {
-        Ok(frame) => frame,
-        Err(error) => {
-            eprintln!("usbcast: first frame: {error}");
-            std::process::exit(1);
+    let first = loop {
+        match capture.grab() {
+            Ok(frame) => break frame,
+            Err(error) => {
+                eprintln!("usbcast: waiting for an active display: {error}");
+                thread::sleep(Duration::from_millis(500));
+            }
         }
     };
     let (width, height) = (first.width, first.height);
@@ -123,9 +125,16 @@ fn main() {
             if let Some(rest) = next.checked_duration_since(Instant::now()) {
                 thread::sleep(rest);
             }
-            let Some(grab) = frame.take().or_else(|| capture.grab().ok()) else {
-                eprintln!("usbcast: capture failed");
-                break;
+            let grab = match frame.take() {
+                Some(grab) => grab,
+                None => match capture.grab() {
+                    Ok(grab) => grab,
+                    Err(error) => {
+                        eprintln!("usbcast: capture: {error}; retrying");
+                        thread::sleep(Duration::from_millis(300));
+                        continue;
+                    }
+                },
             };
             if let Some(jpeg) = encoder::encode_mjpeg(
                 &grab.bgra,
@@ -171,14 +180,16 @@ fn main() {
             if let Some(rest) = next.checked_duration_since(Instant::now()) {
                 thread::sleep(rest);
             }
-            let Some(grab) = frame.take().or_else(|| match capture.grab() {
-                Ok(g) => Some(g),
-                Err(error) => {
-                    eprintln!("usbcast: capture: {error}");
-                    None
-                }
-            }) else {
-                break;
+            let grab = match frame.take() {
+                Some(grab) => grab,
+                None => match capture.grab() {
+                    Ok(grab) => grab,
+                    Err(error) => {
+                        eprintln!("usbcast: capture: {error}; retrying");
+                        thread::sleep(Duration::from_millis(300));
+                        continue;
+                    }
+                },
             };
             if let Err(error) = enc.write_frame(&grab.bgra) {
                 eprintln!("usbcast: writing to encoder: {error}");

@@ -68,8 +68,23 @@ impl Client {
         let state = cx.entity().downgrade();
         cx.spawn(async move |_this, cx| {
             while let Ok(event) = rx.recv().await {
+                // Keep only the newest picture if frames arrived faster than
+                // the window could paint them; never build a backlog.
+                let mut events = vec![event];
+                while let Ok(next) = rx.try_recv() {
+                    events.push(next);
+                }
+                let last_frame = events
+                    .iter()
+                    .rposition(|event| matches!(event, UiEvent::Frame { .. }));
                 let _ = state.update(cx, |client, cx| {
-                    match event {
+                    for (index, event) in events.into_iter().enumerate() {
+                        if matches!(event, UiEvent::Frame { .. })
+                            && Some(index) != last_frame
+                        {
+                            continue;
+                        }
+                        match event {
                         UiEvent::Status(status) => {
                             client.connected = status == "connected";
                             client.status = status;
@@ -96,6 +111,7 @@ impl Client {
                                 }
                             }
                         }
+                    }
                     }
                     cx.notify();
                 });
@@ -454,10 +470,10 @@ impl Decoder {
                 "-hide_banner",
                 "-loglevel",
                 "error",
-                "-fflags",
-                "nobuffer",
-                "-flags",
-                "low_delay",
+                "-probesize",
+                "32",
+                "-analyzeduration",
+                "0",
                 "-f",
                 "h264",
                 "-i",
@@ -489,6 +505,7 @@ impl Decoder {
                     match stdout.read(&mut frame[filled..]) {
                         Ok(0) => return,
                         Ok(n) => filled += n,
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                         Err(_) => return,
                     }
                 }

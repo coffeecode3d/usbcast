@@ -1,0 +1,29 @@
+diff --git a/src/screencast/pipewire_screencast.c b/src/screencast/pipewire_screencast.c
+index 253473f..b89e18d 100644
+--- a/src/screencast/pipewire_screencast.c
++++ b/src/screencast/pipewire_screencast.c
+@@ -390,11 +390,22 @@ static void pwr_handle_stream_state_changed(void *data,
+ 	switch (state) {
+ 	case PW_STREAM_STATE_STREAMING:
+ 		cast->pwr_stream_state = true;
+-		pw_stream_trigger_process(cast->stream);
++		// If a capture was interrupted by a pause, keep the buffer
++		// that was already dequeued for it and restart the capture.
++		// Queueing a corrupt frame while paused can leave it stuck in
++		// the graph and starve the stream of buffers on resume.
++		if (cast->current_frame.pw_buffer) {
++			xdpw_wlr_frame_capture(cast);
++		} else {
++			pw_stream_trigger_process(cast->stream);
++		}
+ 		break;
+ 	case PW_STREAM_STATE_PAUSED:
+ 		if (old == PW_STREAM_STATE_STREAMING && cast->current_frame.pw_buffer) {
+-			xdpw_pwr_enqueue_buffer(cast);
++			// The frame protocol forbids creating a new frame until
++			// the previous one is destroyed. Keep the dequeued PipeWire
++			// buffer for the next streaming state.
++			xdpw_wlr_frame_cancel(cast);
+ 		}
+ 		// fall through
+ 	default:

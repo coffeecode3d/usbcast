@@ -1,6 +1,7 @@
 mod capture;
 mod encoder;
 mod input;
+mod portal;
 mod server;
 
 use std::io::Write;
@@ -10,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use usbcast_protocol::*;
 
-use capture::Capture;
+use capture::{Capture, Grabbed};
 use encoder::H264Encoder;
 use input::Injector;
 use server::Hub;
@@ -23,6 +24,8 @@ struct Options {
     codec: String,
     downscale: u32,
     jpeg_quality: u8,
+    capture: String,
+    source_size: (u32, u32),
 }
 
 impl Default for Options {
@@ -35,6 +38,8 @@ impl Default for Options {
             codec: "h264".into(),
             downscale: 2,
             jpeg_quality: 80,
+            capture: "wlr".into(),
+            source_size: (1440, 3120),
         }
     }
 }
@@ -52,11 +57,25 @@ fn parse_args() -> Options {
             "--codec" => o.codec = value(),
             "--downscale" => o.downscale = value().parse().unwrap_or(1).max(1),
             "--jpeg-quality" => o.jpeg_quality = value().parse().unwrap_or(80),
+            "--capture" => o.capture = value(),
+            "--source-size" => {
+                let raw = value();
+                let mut parts = raw.split(['x', 'X']);
+                if let (Some(w), Some(h)) = (
+                    parts.next().and_then(|v| v.parse::<u32>().ok()),
+                    parts.next().and_then(|v| v.parse::<u32>().ok()),
+                ) {
+                    o.source_size = (w, h);
+                } else {
+                    eprintln!("usbcast: ignoring invalid --source-size {raw}");
+                }
+            }
             "--help" | "-h" => {
                 println!(
                     "usbcast-daemon [--addr ADDR] [--fps N] [--bitrate 8M] \
                      [--encoder auto|x264|mfc] [--codec h264|mjpeg] \
-                     [--downscale N] [--jpeg-quality N]"
+                     [--downscale N] [--jpeg-quality N] \
+                     [--capture wlr|portal] [--source-size WxH]"
                 );
                 std::process::exit(0);
             }
@@ -66,13 +85,42 @@ fn parse_args() -> Options {
     o
 }
 
+enum ScreenCapture {
+    Wlr(Capture),
+    Portal(portal::PortalCapture),
+}
+
+impl ScreenCapture {
+    fn grab(&mut self, downscale: u32) -> std::io::Result<Grabbed> {
+        match self {
+            ScreenCapture::Wlr(capture) => capture.grab(downscale),
+            ScreenCapture::Portal(capture) => capture.grab(downscale),
+        }
+    }
+}
+
 fn main() {
     let opts = parse_args();
-    let mut capture = match Capture::connect() {
-        Ok(capture) => capture,
-        Err(error) => {
-            eprintln!("usbcast: Wayland capture: {error}");
-            std::process::exit(1);
+    let mut capture = match opts.capture.as_str() {
+        "portal" | "pipewire" | "screencast" => {
+            match portal::PortalCapture::new(opts.source_size.0, opts.source_size.1, opts.downscale) {
+                Ok(capture) => ScreenCapture::Portal(capture),
+                Err(error) => {
+                    eprintln!("usbcast: portal ScreenCast capture: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        "wlr" | "wlr-screencopy" | "auto" => match Capture::connect() {
+            Ok(capture) => ScreenCapture::Wlr(capture),
+            Err(error) => {
+                eprintln!("usbcast: Wayland capture: {error}");
+                std::process::exit(1);
+            }
+        },
+        other => {
+            eprintln!("usbcast: unknown --capture {other} (expected wlr or portal)");
+            std::process::exit(2);
         }
     };
     let first = loop {

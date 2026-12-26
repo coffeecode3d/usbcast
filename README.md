@@ -51,6 +51,8 @@ Options:
 | `--fps` | `30` | capture target |
 | `--bitrate` | `8M` | H.264 bitrate |
 | `--jpeg-quality` | `80` | MJPEG quality |
+| `--capture` | `wlr` | capture backend: `wlr` (pipelined wlr-screencopy) or `portal` (PipeWire ScreenCast) |
+| `--source-size` | `1440x3120` | native output size used by `--capture portal` before `--downscale` |
 
 Input injection needs write access to `/dev/uinput` (run as root, or add a udev
 rule/group for the user). Wayland capture runs as the session user; root can
@@ -65,6 +67,78 @@ contains `s5p-mfc-enc` (the kernel's `s5p-mfc` V4L2 M2M encoder device),
 The Pixel 7 Pro kernel now exposes `s5p-mfc-enc` (`/dev/video3`), so auto picks
 MFC and hardware-encodes 720×1560 H.264 at about 30 fps; `--encoder x264`
 falls back to software if needed.
+
+### PipeWire ScreenCast backend (`--capture portal`)
+
+`--capture portal` replaces per-frame `wlr-screencopy` requests with an
+`org.freedesktop.portal.ScreenCast` session. The daemon runs
+`tools/portal-capture.py` as the graphical session user (auto-detected from
+`XDG_RUNTIME_DIR`), which creates the portal session with
+`SelectSources(types=MONITOR, cursor_mode=Hidden)`, opens the restricted
+PipeWire remote with `OpenPipeWireRemote`, and runs:
+
+```sh
+gst-launch-1.0 -q pipewiresrc fd=<portal-fd> path=<node> \
+  ! video/x-raw,format=BGRx ! videoscale ! videoconvert \
+  ! video/x-raw,format=BGRA,width=720,height=1560 ! fdsink fd=1
+```
+
+The daemon reads raw BGRA frames from that pipe and feeds the same MFC/x264
+encoder loop. If the portal stream disappears the helper is restarted on the
+next capture attempt. Requirements on the phone: `python3-gi`,
+`gst-plugin-pipewire` (`pipewiresrc`), and `xdg-desktop-portal-wlr` 0.9.0 or
+newer. On Denial, route the session output deterministically with
+`~/.config/xdg-desktop-portal-wlr/config` (or `/etc/xdg/...` as coffee):
+
+```ini
+[screencast]
+output_name=DSI-1
+chooser_type=none
+max_fps=60
+```
+
+#### Upstream portal-wlr fixes needed
+
+Two bugs in `xdg-desktop-portal-wlr` show up with Denial's strict
+`ext-image-copy-capture-v1` implementation:
+
+- 0.9.0 and newer include upstream commit `5724a432` ("tie frame lifetime to
+  the buffer"), fixing `create_frame sent before the previous frame was
+  destroyed` when a format change pauses the stream mid-capture.
+- On top of 0.9.0, `tools/patches/xdg-desktop-portal-wlr-paused-frame.patch`
+  keeps the already-dequeued PipeWire buffer across a `PAUSED` -> `STREAMING`
+  transition instead of queueing a corrupt frame while paused. Without it the
+  stream can stall at `out of buffers` after the first frame (or crash on
+  session close).
+
+Build/install on the phone (meson + ninja):
+
+```sh
+git clone https://github.com/emersion/xdg-desktop-portal-wlr /tmp/xdpw-src
+git -C /tmp/xdpw-src checkout v0.9.0
+git -C /tmp/xdpw-src apply /path/to/usbcast/tools/patches/xdg-desktop-portal-wlr-paused-frame.patch
+meson setup /tmp/xdpw-build /tmp/xdpw-src -Dman-pages=disabled -Dsystemd=disabled -Dbuildtype=release
+ninja -C /tmp/xdpw-build
+sudo cp -a /usr/lib/xdg-desktop-portal-wlr /usr/lib/xdg-desktop-portal-wlr.pkgorig  # original only once
+sudo install -m755 /tmp/xdpw-build/xdg-desktop-portal-wlr /usr/lib/xdg-desktop-portal-wlr
+systemctl --user restart xdg-desktop-portal-wlr
+```
+
+Measured on the Pixel 7 Pro (Denial 0.7.12, 1440x3120 output animated at ~44
+fps, MFC `h264_v4l2m2m`, no other capture client):
+
+| path | end-to-end daemon fps | notes |
+| --- | --- | --- |
+| pipelined `wlr-screencopy` | ~15 | current default; `grab` ~50 ms, encode ~14 ms |
+| portal PipeWire ScreenCast, 1 stream | ~12 | one frame in flight per stream; `grab` ~60-70 ms, encode ~14 ms |
+| portal PipeWire ScreenCast, 2-3 streams | ~15-16 total | every session shares Denial's capture worker ceiling |
+
+The portal protocol only permits one frame object per stream, and Denial's
+`ext-image-copy-capture` path serializes snapshots/transfers through its
+capture worker, so multiple portal streams split the same ~16 fps total rather
+than raising it. The portal backend is therefore opt-in (`--capture portal`);
+beating the ~16 fps ceiling needs a push-style ScreenCast source in Denial or a
+faster capture worker, not more client-side portal plumbing.
 
 ## Running the GPUI client
 
@@ -125,9 +199,9 @@ On the Pixel 7 Pro (Denial session, screen awake):
 
 - Raise the USB gadget link from full-speed to high-speed/SuperSpeed and test
   end-to-end over `usb0` (`10.77.71.2`) with the PC.
-- Tune capture/encode (static-screen wlr-screencopy only produces frames on
-  compositor presentation edges, so idle screens run slow) and avoid encoding
-  while no client is connected.
+- Raise Denial's capture throughput past ~16 fps (pipelined wlr-screencopy and
+  the portal PipeWire ScreenCast path both hit the same compositor capture
+  worker ceiling); see the PipeWire ScreenCast measurements above.
 - Client: settings/quality/fullscreen controls, scroll-wheel and modifier
   mapping, clipboard, audio, file drop; package and autostart.
 - Keep the phone display awake while the daemon runs; screenshot fails when
